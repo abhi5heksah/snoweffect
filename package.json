@@ -1,0 +1,46 @@
+{
+  "name": "@abhi5heksah/snoweffect",
+  "version": "1.0.0",
+  "description": "A tiny, zero-dependency snow effect for any website. Install, call startSnow(), done.",
+  "keywords": ["snow", "snowfall", "snowflakes", "winter", "christmas", "canvas", "animation", "effect", "holiday"],
+  "homepage": "https://github.com/abhi5heksah/snoweffect#readme",
+  "bugs": {
+    "url": "https://github.com/abhi5heksah/snoweffect/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/abhi5heksah/snoweffect.git"
+  },
+  "license": "MIT",
+  "author": "abhi5heksah",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.mjs",
+  "unpkg": "./dist/snoweffect.iife.js",
+  "jsdelivr": "./dist/snoweffect.iife.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.cjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "node scripts/build.js",
+    "prepublishOnly": "npm run build"
+  },
+  "engines": {
+    "node": ">=16"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
