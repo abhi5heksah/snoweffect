@@ -17,7 +17,7 @@ A tiny, **zero-dependency** snow effect for any website. Install it, call one fu
 
 See `@abhi5heksah/snoweffect` in action on the **Shikhar** winter storefront demo:
 
-👉 **[https://shikhar.netlify.app](https://shikhar.netlify.app)**
+👉 **[https://shikhardemo.netlify.app](https://shikhardemo.netlify.app)**
 
 ## Install
 
