@@ -13,6 +13,12 @@ A tiny, **zero-dependency** snow effect for any website. Install it, call one fu
 - 🧩 Works with plain HTML, React, Vue, Next.js (SSR-safe), Svelte, etc.
 - 📜 100% open source under the MIT License
 
+## Live Demo
+
+See `@abhi5heksah/snoweffect` in action on the **Shikhar** winter storefront demo:
+
+👉 **[https://shikhar.netlify.app](https://shikhar.netlify.app)**
+
 ## Install
 
 ```bash
