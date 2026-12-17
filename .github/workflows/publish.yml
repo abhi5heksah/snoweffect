@@ -1,0 +1,75 @@
+name: Publish to npm
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    if: ${{ !github.event.release.draft && !github.event.release.prerelease && startsWith(github.event.release.tag_name, 'v') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tagged release
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Validate release tag matches package.json version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          node -e '
+            const pkg = require("./package.json");
+            const tag = process.env.RELEASE_TAG || "";
+            if (!/^v\d+\.\d+\.\d+$/.test(tag)) {
+              console.error("Rejected arbitrary/non-semver release tag:", tag);
+              process.exit(1);
+            }
+            const expected = "v" + pkg.version;
+            if (tag !== expected) {
+              console.error(`Tag ${tag} does not match package.json version ${expected}`);
+              process.exit(1);
+            }
+            console.log("Verified release tag:", tag);
+          '
+
+      - name: Ensure npm >= 11.5.1 for Trusted Publishing (OIDC)
+        run: |
+          npm install -g npm@latest
+          node -e '
+            const { execSync } = require("child_process");
+            const ver = execSync("npm --version", { encoding: "utf8" }).trim();
+            const [maj, min, pat] = ver.split(".").map(Number);
+            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            console.log("npm CLI version:", ver);
+            if (!ok) process.exit(1);
+          '
+
+      - name: Ensure Chrome/Chromium is available for verification
+        run: |
+          if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y chromium-browser || sudo apt-get install -y chromium
+          fi
+
+      - name: Install dev dependencies
+        run: npm ci
+
+      - name: Run full verification suite
+        run: npm run check
+
+      - name: Verify packed tarball
+        run: npm pack --dry-run
+
+      - name: Publish with npm Trusted Publishing (OIDC + Provenance)
+        run: npm publish --registry https://registry.npmjs.org --provenance --access public

@@ -2,7 +2,17 @@
   "name": "@abhi5heksah/snoweffect",
   "version": "1.0.0",
   "description": "A tiny, zero-dependency snow effect for any website. Install, call startSnow(), done.",
-  "keywords": ["snow", "snowfall", "snowflakes", "winter", "christmas", "canvas", "animation", "effect", "holiday"],
+  "keywords": [
+    "snow",
+    "snowfall",
+    "snowflakes",
+    "winter",
+    "christmas",
+    "canvas",
+    "animation",
+    "effect",
+    "holiday"
+  ],
   "homepage": "https://github.com/abhi5heksah/snoweffect#readme",
   "bugs": {
     "url": "https://github.com/abhi5heksah/snoweffect/issues"
@@ -21,9 +31,14 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.mjs",
-      "require": "./dist/index.cjs"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
     },
     "./package.json": "./package.json"
   },
@@ -35,6 +50,11 @@
   ],
   "scripts": {
     "build": "node scripts/build.js",
+    "test": "node --test test/unit.test.mjs",
+    "test:browser": "node --test test/browser.test.mjs",
+    "test:smoke": "node test/smoke.mjs",
+    "typecheck": "node test/typecheck.mjs",
+    "check": "npm run build && npm test && npm run typecheck && npm run test:browser && npm run test:smoke",
     "prepublishOnly": "npm run build"
   },
   "engines": {
@@ -42,5 +62,8 @@
   },
   "publishConfig": {
     "access": "public"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2"
   }
 }
