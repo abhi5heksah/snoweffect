@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -77,6 +78,164 @@ function createStaticServer() {
   });
 }
 
+/**
+ * Minimal zero-dependency RFC-6455 WebSocket client for localhost CDP over Node HTTP.
+ * Works uniformly across Node 18, 20, 22, and 24 without experimental flags.
+ */
+function connectCdpSocket(wsUrl) {
+  const url = new URL(wsUrl);
+  const key = crypto.randomBytes(16).toString("base64");
+  const expectedAccept = crypto
+    .createHash("sha1")
+    .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+    .digest("base64");
+
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: url.hostname,
+      port: Number(url.port),
+      path: `${url.pathname}${url.search}`,
+      headers: {
+        Connection: "Upgrade",
+        Upgrade: "websocket",
+        "Sec-WebSocket-Key": key,
+        "Sec-WebSocket-Version": "13",
+      },
+    });
+
+    req.setTimeout(10000, () => {
+      req.destroy(new Error("CDP WebSocket handshake timed out"));
+    });
+
+    req.on("error", reject);
+
+    req.on("response", (res) => {
+      res.resume();
+      reject(new Error(`Unexpected HTTP ${res.statusCode} during WebSocket upgrade`));
+    });
+
+    req.on("upgrade", (res, socket, head) => {
+      req.setTimeout(0);
+      if (res.headers["sec-websocket-accept"] !== expectedAccept) {
+        socket.destroy();
+        reject(new Error("Invalid Sec-WebSocket-Accept from CDP"));
+        return;
+      }
+
+      const listeners = new Set();
+      let buffer = head && head.length > 0 ? Buffer.from(head) : Buffer.alloc(0);
+      let fragmented = [];
+      let closed = false;
+
+      function writeFrame(opcode, payloadBuf) {
+        if (closed || socket.destroyed) return;
+        const len = payloadBuf.length;
+        let header;
+        if (len < 126) {
+          header = Buffer.alloc(2);
+          header[1] = 0x80 | len;
+        } else if (len <= 0xffff) {
+          header = Buffer.alloc(4);
+          header[1] = 0x80 | 126;
+          header.writeUInt16BE(len, 2);
+        } else {
+          header = Buffer.alloc(10);
+          header[1] = 0x80 | 127;
+          header.writeBigUInt64BE(BigInt(len), 2);
+        }
+        header[0] = 0x80 | (opcode & 0x0f);
+
+        const mask = crypto.randomBytes(4);
+        const masked = Buffer.allocUnsafe(len);
+        for (let i = 0; i < len; i++) {
+          masked[i] = payloadBuf[i] ^ mask[i & 3];
+        }
+        socket.write(Buffer.concat([header, mask, masked]));
+      }
+
+      socket.on("data", (chunk) => {
+        buffer = buffer.length === 0 ? chunk : Buffer.concat([buffer, chunk]);
+        while (buffer.length >= 2) {
+          const b0 = buffer[0];
+          const b1 = buffer[1];
+          const fin = (b0 & 0x80) !== 0;
+          const opcode = b0 & 0x0f;
+          const masked = (b1 & 0x80) !== 0;
+          let offset = 2;
+          let len = b1 & 0x7f;
+
+          if (len === 126) {
+            if (buffer.length < 4) break;
+            len = buffer.readUInt16BE(2);
+            offset = 4;
+          } else if (len === 127) {
+            if (buffer.length < 10) break;
+            len = Number(buffer.readBigUInt64BE(2));
+            offset = 10;
+          }
+
+          const maskLen = masked ? 4 : 0;
+          if (buffer.length < offset + maskLen + len) break;
+
+          let payload = buffer.subarray(offset + maskLen, offset + maskLen + len);
+          if (masked) {
+            const maskKey = buffer.subarray(offset, offset + 4);
+            const unmasked = Buffer.allocUnsafe(len);
+            for (let i = 0; i < len; i++) {
+              unmasked[i] = payload[i] ^ maskKey[i & 3];
+            }
+            payload = unmasked;
+          }
+
+          buffer = buffer.subarray(offset + maskLen + len);
+
+          if (opcode === 0x8) {
+            closed = true;
+            socket.end();
+            break;
+          }
+          if (opcode === 0x9) {
+            writeFrame(0xA, payload); // pong
+            continue;
+          }
+          if (opcode === 0x1 || opcode === 0x0) {
+            fragmented.push(payload);
+            if (fin) {
+              const text = Buffer.concat(fragmented).toString("utf8");
+              fragmented = [];
+              for (const fn of listeners) fn(text);
+            }
+          }
+        }
+      });
+
+      socket.on("close", () => {
+        closed = true;
+      });
+
+      resolve({
+        onMessage(fn) {
+          listeners.add(fn);
+        },
+        sendText(text) {
+          writeFrame(0x1, Buffer.from(text, "utf8"));
+        },
+        close() {
+          if (!closed && !socket.destroyed) {
+            closed = true;
+            try {
+              writeFrame(0x8, Buffer.alloc(0));
+            } catch {}
+            socket.destroy();
+          }
+        },
+      });
+    });
+
+    req.end();
+  });
+}
+
 async function launchBrowser(executable) {
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "snow-chrome-"));
   const proc = spawn(
@@ -93,92 +252,144 @@ async function launchBrowser(executable) {
     { stdio: ["ignore", "pipe", "pipe"] }
   );
 
-  const wsEndpoint = await new Promise((resolve, reject) => {
-    let buffer = "";
-    const timer = setTimeout(() => reject(new Error(`Timed out waiting for DevTools URL: ${buffer}`)), 10000);
-    const onData = (chunk) => {
-      buffer += chunk.toString();
-      const match = buffer.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-      if (match) {
-        clearTimeout(timer);
-        resolve(match[1]);
-      }
-    };
-    proc.stderr.on("data", onData);
-    proc.stdout.on("data", onData);
-    proc.on("exit", (code) => {
-      clearTimeout(timer);
-      reject(new Error(`Browser exited early with code ${code}: ${buffer}`));
-    });
-  });
+  let ws = null;
 
-  const port = new URL(wsEndpoint).port;
-  const targetsRes = await fetch(`http://127.0.0.1:${port}/json/list`);
-  const targets = await targetsRes.json();
-  const pageTarget = targets.find((t) => t.type === "page") || targets[0];
-  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    ws.addEventListener("open", resolve, { once: true });
-    ws.addEventListener("error", reject, { once: true });
-  });
-
-  let nextId = 1;
-  const pending = new Map();
-  const events = [];
-
-  ws.addEventListener("message", (evt) => {
-    const msg = JSON.parse(evt.data);
-    if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id);
-      pending.delete(msg.id);
-      if (msg.error) reject(new Error(msg.error.message));
-      else resolve(msg.result);
-    } else if (msg.method) {
-      events.push(msg);
-    }
-  });
-
-  function send(method, params = {}) {
-    const id = nextId++;
-    return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject });
-      ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-
-  async function evaluate(expression) {
-    const res = await send("Runtime.evaluate", {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-    });
-    if (res.exceptionDetails) {
-      throw new Error(res.exceptionDetails.text || JSON.stringify(res.exceptionDetails));
-    }
-    return res.result?.value;
-  }
-
-  return {
-    send,
-    evaluate,
-    events,
-    async close() {
+  async function cleanup() {
+    if (ws) {
       ws.close();
-      proc.kill();
-      await new Promise((r) => setTimeout(r, 200));
-      fs.rmSync(userDataDir, { recursive: true, force: true });
-    },
-  };
-}
-
-test("real browser E2E: ESM/IIFE, multi-instance, ResizeObserver, reduced-motion, stop/start/destroy", async () => {
-  const browserBin = findBrowserExecutable();
-  assert.ok(browserBin, "Expected Chrome or Edge binary for headless browser tests");
-
-  const { server, url } = await createStaticServer();
-  const cdp = await launchBrowser(browserBin);
+      ws = null;
+    }
+    if (proc.exitCode === null && !proc.killed) {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        try {
+          proc.kill();
+        } catch {}
+      }
+    }
+    await new Promise((resolve) => {
+      if (proc.exitCode !== null) return resolve();
+      const t = setTimeout(resolve, 1000);
+      proc.once("exit", () => {
+        clearTimeout(t);
+        resolve();
+      });
+    });
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+  }
 
   try {
+    const wsEndpoint = await new Promise((resolve, reject) => {
+      let buffer = "";
+      const timer = setTimeout(
+        () => reject(new Error(`Timed out waiting for DevTools URL: ${buffer}`)),
+        10000
+      );
+      const onData = (chunk) => {
+        buffer += chunk.toString();
+        const match = buffer.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+        if (match) {
+          clearTimeout(timer);
+          proc.stderr.off("data", onData);
+          proc.stdout.off("data", onData);
+          resolve(match[1]);
+        }
+      };
+      proc.stderr.on("data", onData);
+      proc.stdout.on("data", onData);
+      proc.once("exit", (code) => {
+        clearTimeout(timer);
+        reject(new Error(`Browser exited early with code ${code}: ${buffer}`));
+      });
+    });
+
+    const port = new URL(wsEndpoint).port;
+    const targetsRes = await fetch(`http://127.0.0.1:${port}/json/list`);
+    if (!targetsRes.ok) {
+      throw new Error(`Failed to fetch DevTools targets: HTTP ${targetsRes.status}`);
+    }
+    const targets = await targetsRes.json();
+    const pageTarget = targets.find((t) => t.type === "page") || targets[0];
+    if (!pageTarget?.webSocketDebuggerUrl) {
+      throw new Error(`No inspectable page target found: ${JSON.stringify(targets)}`);
+    }
+
+    ws = await connectCdpSocket(pageTarget.webSocketDebuggerUrl);
+
+    let nextId = 1;
+    const pending = new Map();
+    const events = [];
+
+    ws.onMessage((raw) => {
+      const msg = JSON.parse(raw);
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject } = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) reject(new Error(msg.error.message));
+        else resolve(msg.result);
+      } else if (msg.method) {
+        events.push(msg);
+      }
+    });
+
+    function send(method, params = {}) {
+      const id = nextId++;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new Error(`CDP command timed out: ${method}`));
+        }, 10000);
+        pending.set(id, {
+          resolve: (val) => {
+            clearTimeout(timer);
+            resolve(val);
+          },
+          reject: (err) => {
+            clearTimeout(timer);
+            reject(err);
+          },
+        });
+        ws.sendText(JSON.stringify({ id, method, params }));
+      });
+    }
+
+    async function evaluate(expression) {
+      const res = await send("Runtime.evaluate", {
+        expression,
+        awaitPromise: true,
+        returnByValue: true,
+      });
+      if (res.exceptionDetails) {
+        throw new Error(res.exceptionDetails.text || JSON.stringify(res.exceptionDetails));
+      }
+      return res.result?.value;
+    }
+
+    return {
+      send,
+      evaluate,
+      events,
+      close: cleanup,
+    };
+  } catch (err) {
+    await cleanup();
+    throw err;
+  }
+}
+
+test(
+  "real browser E2E: ESM/IIFE, multi-instance, ResizeObserver, reduced-motion, stop/start/destroy",
+  { timeout: 30000 },
+  async () => {
+    const browserBin = findBrowserExecutable();
+    assert.ok(browserBin, "Expected Chrome or Edge binary for headless browser tests");
+
+    const { server, url } = await createStaticServer();
+    let cdp = null;
+
+    try {
+      cdp = await launchBrowser(browserBin);
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
     await cdp.send("Page.navigate", { url });
@@ -344,7 +555,8 @@ test("real browser E2E: ESM/IIFE, multi-instance, ResizeObserver, reduced-motion
     const exceptions = cdp.events.filter((e) => e.method === "Runtime.exceptionThrown");
     assert.equal(exceptions.length, 0, `Unexpected browser exceptions: ${JSON.stringify(exceptions)}`);
   } finally {
-    await cdp.close();
+    await cdp?.close();
+    server.closeAllConnections?.();
     server.close();
   }
 });
