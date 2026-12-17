@@ -1,6 +1,6 @@
 {
   "name": "@abhi5heksah/snoweffect",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "A tiny, zero-dependency snow effect for any website. Install, call startSnow(), done.",
   "keywords": [
     "snow",
